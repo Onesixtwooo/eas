@@ -2,6 +2,7 @@
 namespace App\Http\Requests;
 
 use App\Models\Course;
+use App\Models\Semester;
 use App\Services\SanitizedImageStorage;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Http\UploadedFile;
@@ -20,6 +21,7 @@ class RegisterStudentRequest extends FormRequest
             'subject_ids' => [Rule::requiredIf($this->routeIs('register.store') && $this->input('student_type') === 'irregular'), 'nullable', 'array', 'min:1'],
             'subject_ids.*' => ['integer', 'distinct', Rule::exists('subjects', 'id')->where(fn ($query) => $query
                 ->where('is_active', true)
+                ->where('semester', Semester::currentNumber())
                 ->where('course_id', Course::where('code', 'BSIT')->value('id')))],
             'first_name' => ['required', 'string', 'max:100'],
             'middle_name' => ['nullable', 'string', 'max:100'],

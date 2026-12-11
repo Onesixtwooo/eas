@@ -46,7 +46,7 @@ class UserAccountController extends Controller
     {
         return view('admin.accounts.edit', [
             'account' => $account,
-            'unlinkedFaculty' => Faculty::whereNull('user_id')->orderBy('name')->get(),
+            'unlinkedFaculty' => Faculty::whereNull('user_id')->whereNull('archived_at')->orderBy('name')->get(),
         ]);
     }
 
@@ -114,7 +114,7 @@ class UserAccountController extends Controller
             'adviser_year_level' => [Rule::requiredIf(fn () => in_array('adviser', $request->input('roles', []), true)), 'nullable', 'integer', 'between:1,5'],
             'is_active' => ['required', 'boolean'],
             'password' => ['nullable', 'string', 'min:8', 'confirmed'],
-            'faculty_id' => ['nullable', Rule::exists('faculty', 'id')->whereNull('user_id')],
+            'faculty_id' => ['nullable', Rule::exists('faculty', 'id')->whereNull('user_id')->whereNull('archived_at')],
         ]);
 
         $roles = array_values($data['roles']);

@@ -435,6 +435,13 @@ class ExcuseRequestDeletionTest extends TestCase
         $subject = Subject::create(['code' => 'DEL101', 'name' => 'Deletion Test', 'course_id' => $course->id, 'year_level' => 1]);
         $year = AcademicYear::create(['name' => '2026-2027', 'is_current' => true]);
         $semester = Semester::create(['name' => 'First Semester', 'is_current' => true]);
+        $student->assessmentForms()->create([
+            'academic_year_id' => $year->id,
+            'semester_id' => $semester->id,
+            'path' => 'student-assessment-forms/test.png',
+            'original_name' => 'assessment-form.png',
+            'status' => 'pending',
+        ]);
         $reason = ReasonCategory::create(['name' => 'Illness', 'is_active' => true]);
         InstructorAssignment::create(['faculty_id' => $faculty->id, 'course_id' => $course->id, 'subject_id' => $subject->id, 'year_level' => 1, 'is_active' => true]);
         $request = ExcuseRequest::create(['student_id' => $student->id, 'subject_id' => $subject->id, 'facilitator_id' => $faculty->id, 'academic_year_id' => $year->id, 'semester_id' => $semester->id, 'absence_date' => now()->toDateString(), 'reason_category_id' => $reason->id, 'explanation' => 'Test request.', 'status' => 'rejected']);

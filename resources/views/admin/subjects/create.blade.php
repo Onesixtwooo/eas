@@ -34,8 +34,9 @@
             <div>
                 <label for="semester">Semester *</label>
                 <select id="semester" name="semester" required>
-                    <option value="1" @selected((int)old('semester', $subject->semester ?? request('semester', 1)) === 1)>First Semester</option>
-                    <option value="2" @selected((int)old('semester', $subject->semester ?? request('semester', 1)) === 2)>Second Semester</option>
+                    @foreach(\App\Models\Semester::LABELS as $number => $label)
+                        <option value="{{ $number }}" @selected((int)old('semester', $subject->semester ?? request('semester', \App\Models\Semester::currentNumber())) === $number)>{{ $label }}</option>
+                    @endforeach
                 </select>
             </div>
         </div>

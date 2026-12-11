@@ -23,6 +23,7 @@ class InstructorController extends Controller
     {
         $faculty = Faculty::query()
             ->with('user')
+            ->whereNull('archived_at')
             ->when($request->filled('search'), function ($query) use ($request) {
                 $search = $request->string('search')->trim();
                 $query->where(fn ($faculty) => $faculty
@@ -37,17 +38,36 @@ class InstructorController extends Controller
         return view('admin.faculty.index', compact('faculty'));
     }
 
+    public function archived(Request $request)
+    {
+        $faculty = Faculty::query()
+            ->with('user')
+            ->whereNotNull('archived_at')
+            ->when($request->filled('search'), function ($query) use ($request) {
+                $search = $request->string('search')->trim();
+                $query->where(fn ($faculty) => $faculty
+                    ->where('name', 'like', "%{$search}%")
+                    ->orWhere('employee_number', 'like', "%{$search}%")
+                    ->orWhereHas('user', fn ($user) => $user->where('email', 'like', "%{$search}%")));
+            })
+            ->orderByDesc('archived_at')
+            ->paginate(15)
+            ->withQueryString();
+
+        return view('admin.faculty.archived', compact('faculty'));
+    }
+
     public function createAccount()
     {
         return view('admin.faculty.create', [
-            'unlinkedFaculty' => Faculty::whereNull('user_id')->orderBy('name')->get(),
+            'unlinkedFaculty' => Faculty::whereNull('user_id')->whereNull('archived_at')->orderBy('name')->get(),
         ]);
     }
 
     public function storeAccount(Request $request)
     {
         $data = $request->validate([
-            'faculty_id' => ['nullable', Rule::exists('faculty', 'id')->whereNull('user_id')],
+            'faculty_id' => ['nullable', Rule::exists('faculty', 'id')->whereNull('user_id')->whereNull('archived_at')],
             'name' => ['required_without:faculty_id', 'nullable', 'string', 'max:255'],
             'email' => ['required', 'email', 'max:255'],
             'employee_number' => ['nullable', 'string', 'max:255', 'unique:faculty,employee_number'],
@@ -177,6 +197,83 @@ class InstructorController extends Controller
         });
 
         return redirect()->route('admin.faculty.index')->with('success', 'Faculty information updated.');
+    }
+
+    public function bulkArchive(Request $request, InvalidateUserSessions $invalidateSessions)
+    {
+        $data = $request->validate([
+            'faculty_ids' => ['required', 'array', 'min:1'],
+            'faculty_ids.*' => [
+                'integer', 'distinct',
+                Rule::exists('faculty', 'id')->whereNull('archived_at'),
+            ],
+        ], [
+            'faculty_ids.required' => 'Select at least one faculty member to archive.',
+        ]);
+
+        $members = Faculty::with('user')->whereIn('id', $data['faculty_ids'])->get();
+        if ($members->contains(fn (Faculty $member) => $member->user_id === $request->user()->id)) {
+            return back()->with('error', 'You cannot archive the faculty profile connected to your current account.');
+        }
+
+        DB::transaction(function () use ($members, $invalidateSessions) {
+            foreach ($members as $member) {
+                $member->forceFill([
+                    'archived_at' => now(),
+                    'archive_metadata' => $member->user_id ? [
+                        'user_role' => $member->user->getRawOriginal('role'),
+                        'user_roles' => $member->user->assignedRoles(),
+                        'user_was_active' => $member->user->is_active,
+                    ] : null,
+                ])->save();
+                InstructorAssignment::where('faculty_id', $member->id)->update(['is_active' => false]);
+
+                if ($member->user_id) {
+                    $remainingRoles = array_values(array_diff($member->user->assignedRoles(), ['faculty']));
+                    $primaryRole = $member->user->getRawOriginal('role');
+                    $member->user->forceFill([
+                        'role' => $remainingRoles
+                            ? (in_array($primaryRole, $remainingRoles, true) ? $primaryRole : $remainingRoles[0])
+                            : $primaryRole,
+                        'roles' => $remainingRoles ?: ['faculty'],
+                        'is_active' => (bool) $remainingRoles,
+                        'remember_token' => Str::random(60),
+                    ])->save();
+                    $invalidateSessions($member->user);
+                }
+            }
+        });
+
+        return redirect()->route('admin.faculty.index')
+            ->with('success', $members->count().' faculty member(s) archived. Historical requests and issued slips were retained.');
+    }
+
+    public function restore(Faculty $faculty)
+    {
+        abort_if($faculty->archived_at === null, 404);
+        $faculty->load('user');
+
+        DB::transaction(function () use ($faculty) {
+            if ($faculty->user_id) {
+                $metadata = $faculty->archive_metadata ?? [];
+                $roles = array_values(array_unique($metadata['user_roles'] ?? [...$faculty->user->assignedRoles(), 'faculty']));
+                if (! in_array('faculty', $roles, true)) {
+                    $roles[] = 'faculty';
+                }
+                $primaryRole = $metadata['user_role'] ?? $faculty->user->getRawOriginal('role');
+                $faculty->user->forceFill([
+                    'role' => in_array($primaryRole, $roles, true) ? $primaryRole : $roles[0],
+                    'roles' => $roles,
+                    'is_active' => $metadata['user_was_active'] ?? true,
+                    'remember_token' => Str::random(60),
+                ])->save();
+            }
+
+            $faculty->forceFill(['archived_at' => null, 'archive_metadata' => null])->save();
+        });
+
+        return redirect()->route('admin.faculty.archived')
+            ->with('success', 'Faculty member restored. Teaching assignments remain disabled until an administrator enables them.');
     }
 
     public function reassignAccount(Request $request, Faculty $faculty, InvalidateUserSessions $invalidateSessions)

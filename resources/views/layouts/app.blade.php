@@ -5,7 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>@yield('title', 'OLSHCO EAS')</title>
     <link rel="stylesheet" href="{{ asset('css/app.css') }}?v={{ filemtime(public_path('css/app.css')) }}">
-    <style>[x-cloak] { display: none !important; }</style>
+    <style>
+        [x-cloak] { display: none !important; }
+        .scrollbar-hidden { scrollbar-width: none; -ms-overflow-style: none; }
+        .scrollbar-hidden::-webkit-scrollbar { display: none; }
+    </style>
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
 </head>
 <body x-data="{ menu: false, menuTouchX: null }" @keydown.escape.window="menu = false" :class="{ 'overflow-hidden': menu }" class="min-h-screen">
@@ -25,7 +29,7 @@
             </button>
             <div class="min-w-0 flex-1"><b class="block">OLSHCO EAS</b><span class="text-xs text-blue-200">Academic Services Portal</span></div>
         </div>
-        <nav class="min-h-0 flex-1 space-y-1 overflow-y-auto p-4">
+        <nav class="scrollbar-hidden min-h-0 flex-1 space-y-1 overflow-y-auto p-4">
             @if(auth()->user()->isDualRole())
                 <form method="post" action="{{ route('access-mode.store') }}" class="mb-3 sm:hidden">@csrf<label for="mobile-access-mode" class="px-4 text-[11px] font-bold uppercase tracking-widest text-blue-300">Access level</label><select id="mobile-access-mode" name="role" onchange="this.form.submit()" class="mt-2 border-white/20 bg-white text-[#123A63]">@foreach(auth()->user()->assignedRoles() as $role)<option value="{{ $role }}" @selected(auth()->user()->role === $role)>{{ $role === 'faculty' ? 'Instructor level' : ucwords(str_replace('_', ' ', $role)).' level' }}</option>@endforeach</select></form>
             @endif
@@ -46,6 +50,7 @@
                 <p class="px-4 pb-1 pt-5 text-[11px] font-bold uppercase tracking-[.18em] text-blue-300">Administration</p>
                 @foreach([
                     ['admin.students.index', 'Students', '@'],
+                    ['admin.analytics.index', 'Analytics', '%'],
                     ['admin.faculty.index', 'Faculty', '@'],
                     ['admin.subjects.index', 'Subjects', '#'],
                     ['admin.instructor-assignments.index', 'Instructor Assignments', '+'],
@@ -56,6 +61,9 @@
                 @endforeach
             @endif
 
+            @if(auth()->user()->role === 'admin')
+                <a href="{{ route('admin.settings.edit') }}" @click="menu = false" class="flex items-center gap-3 rounded-xl px-4 py-3 text-sm font-medium {{ request()->routeIs('admin.settings.*') ? 'bg-white text-[#123A63] shadow' : 'text-blue-100 hover:bg-white/10' }}"><span class="w-5 text-center text-lg">*</span>Settings</a>
+            @endif
             <p class="px-4 pb-1 pt-5 text-[11px] font-bold uppercase tracking-[.18em] text-blue-300">Account</p>
             @php($accountLinks = [])
             @if(in_array(auth()->user()->role, ['admin', 'program_head'])) @php($accountLinks[] = ['admin.accounts.index', 'User Accounts', '@']) @endif
@@ -97,6 +105,8 @@
             <div class="grid size-10 shrink-0 place-items-center rounded-full bg-[#123A63] font-bold text-white">{{ strtoupper(substr(auth()->user()->name, 0, 1)) }}</div>
         </header>
         <main class="p-4 sm:p-8">
+            @php($activeSemester = \App\Models\Semester::where('is_current', true)->first())
+            <p class="mb-6 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm font-semibold text-[#123A63]">Current semester: {{ $activeSemester ? \App\Models\Semester::LABELS[$activeSemester->number()] : 'Not configured' }}</p>
             @if(session('success'))<div class="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-800">{{ session('success') }}</div>@endif
             @if(session('error'))<div class="mb-6 rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">{{ session('error') }}</div>@endif
             @yield('content')

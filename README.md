@@ -57,3 +57,9 @@ If you discover a security vulnerability within Laravel, please send an e-mail t
 ## License
 
 The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+## EAS — Electronic Excuse and Attendance System
+
+EAS is the Laravel application in this repository for student registration, electronic excuse requests, academic assignment scoping, instructor/adviser coordination, messaging, slip issuance, verification, and administrative records.
+
+See [EAS_SYSTEM_INFORMATION.md](EAS_SYSTEM_INFORMATION.md) for the complete system overview, user roles, workflow, data model, routes, security controls, seeded BSIT data, setup notes, and operational cautions.
+

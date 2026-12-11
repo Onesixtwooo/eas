@@ -17,6 +17,8 @@
         $issuedAt = $issued && $issued['issued_at'] ? \Illuminate\Support\Carbon::parse($issued['issued_at']) : $item->approved_at;
         $absenceDate = $issued ? \Illuminate\Support\Carbon::parse($issued['absence_date']) : $item->absence_date;
         $attendanceType = $issued['attendance_type'] ?? $item->attendance_type ?? 'absent';
+        $subjectCodes = $issued['subject_codes'] ?? $item->subjects->pluck('code')->all();
+        $isLeave = count($subjectCodes) === 0 || !$item->subject_id;
         $slipSubjects = $item->subjects->isNotEmpty() ? $item->subjects : collect([$item->subject]);
         $slipFacilitators = $item->facilitators->isNotEmpty() ? $item->facilitators : collect([$item->facilitator]);
         $recipientLines = $item->subjects->isNotEmpty()
@@ -59,26 +61,39 @@
         </div>
 
         <div class="recipient">
-            <strong>To the following instructors of:</strong>
-            <ul>
-                @foreach($recipientLines as $recipientLine)
-                    <li>{{ $recipientLine }}</li>
-                @endforeach
-            </ul>
+            @if($isLeave)
+                <strong>To whom it may concern:</strong>
+            @else
+                <strong>To the following instructors of:</strong>
+                <ul>
+                    @foreach($recipientLines as $recipientLine)
+                        <li>{{ $recipientLine }}</li>
+                    @endforeach
+                </ul>
+            @endif
         </div>
 
         <p>Dear <strong>Sir/Madam:</strong></p>
 
         <p class="sentence">
-            I was {{ $attendanceType === 'late' ? 'late to' : 'absent from' }} your class due to
+            @if($isLeave)
+                I would like to request leave due to
+            @else
+                I was {{ $attendanceType === 'late' ? 'late to' : 'absent from' }} your class due to
+            @endif
             <span class="fill-line reason-line">{{ $issued['reason_name'] ?? $item->reasonCategory->name }}</span>.
         </p>
 
         <p class="sentence request-line">
-            In this connection, please excuse me for {{ $attendanceType === 'late' ? 'arriving late to' : 'failing to attend' }} your class
-            <span class="fill-line class-line">{{ $issued ? implode(', ', $issued['subject_codes']) : $slipSubjects->pluck('code')->join(', ') }}</span>
-            last
-            <span class="fill-line absence-line">{{ $absenceDate->format('F d, Y') }}</span>.
+            @if($isLeave)
+                In this connection, please excuse my absence on
+                <span class="fill-line absence-line">{{ $absenceDate->format('F d, Y') }}</span>.
+            @else
+                In this connection, please excuse me for {{ $attendanceType === 'late' ? 'arriving late to' : 'failing to attend' }} your class
+                <span class="fill-line class-line">{{ $issued ? implode(', ', $issued['subject_codes']) : $slipSubjects->pluck('code')->join(', ') }}</span>
+                last
+                <span class="fill-line absence-line">{{ $absenceDate->format('F d, Y') }}</span>.
+            @endif
         </p>
 
         <p class="sentence">

@@ -66,6 +66,46 @@ class SubjectCreationTest extends TestCase
         ]);
     }
 
+    public function test_admin_can_add_multiple_subjects_in_one_batch(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $course = Course::create(['code' => 'BSIT', 'name' => 'BS Information Technology']);
+
+        $response = $this->actingAs($admin)->post(route('admin.subjects.store'), [
+            'course_id' => $course->id,
+            'semester' => 2,
+            'subjects' => [
+                ['code' => 'pf101', 'name' => 'Programming Fundamentals', 'year_level' => 1],
+                ['code' => 'OOP201', 'name' => 'Object-Oriented Programming', 'year_level' => 2],
+                ['code' => 'CAP401', 'name' => 'Capstone Project', 'year_level' => 4],
+            ],
+        ]);
+
+        $response->assertRedirect(route('admin.subjects.index', ['semester' => 2]));
+        $response->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('subjects', ['code' => 'PF101', 'course_id' => $course->id, 'year_level' => 1, 'semester' => 2]);
+        $this->assertDatabaseHas('subjects', ['code' => 'OOP201', 'course_id' => $course->id, 'year_level' => 2, 'semester' => 2]);
+        $this->assertDatabaseHas('subjects', ['code' => 'CAP401', 'course_id' => $course->id, 'year_level' => 4, 'semester' => 2]);
+    }
+
+    public function test_invalid_batch_does_not_create_any_subjects(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $course = Course::create(['code' => 'BSIT', 'name' => 'BS Information Technology']);
+
+        $response = $this->actingAs($admin)->post(route('admin.subjects.store'), [
+            'course_id' => $course->id,
+            'semester' => 1,
+            'subjects' => [
+                ['code' => 'PF101', 'name' => 'Programming Fundamentals', 'year_level' => 1],
+                ['code' => 'pf101', 'name' => 'Duplicate Code', 'year_level' => 2],
+            ],
+        ]);
+
+        $response->assertSessionHasErrors(['subjects.0.code', 'subjects.1.code']);
+        $this->assertDatabaseCount('subjects', 0);
+    }
+
     public function test_admin_can_search_and_filter_subjects_by_year_level(): void
     {
         $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);

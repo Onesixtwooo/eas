@@ -129,6 +129,7 @@ class AccountArchiveService
         $records = [
             'user' => $this->withoutSecrets((array) DB::table('users')->find($user->id)),
             'student' => $student ? (array) $student : null,
+            'student_assessment_forms' => $studentId ? $this->rows('student_assessment_forms', fn ($query) => $query->where('student_id', $studentId)) : [],
             'faculty' => $faculty ? (array) $faculty : null,
             'student_subject' => $studentId ? $this->rows('student_subject', fn ($query) => $query->where('student_id', $studentId)) : [],
             'excuse_requests' => $requests,
@@ -198,8 +199,8 @@ class AccountArchiveService
         $records['subjects'] = $this->rows('subjects', fn ($query) => $query->whereIn('id', $subjectIds));
         $records['courses'] = $this->rows('courses', fn ($query) => $query->whereIn('id', $courseIds));
         $records['sections'] = $this->rows('sections', fn ($query) => $query->whereIn('id', $sectionIds));
-        $records['academic_years'] = $this->rows('academic_years', fn ($query) => $query->whereIn('id', array_column($requests, 'academic_year_id')));
-        $records['semesters'] = $this->rows('semesters', fn ($query) => $query->whereIn('id', array_column($requests, 'semester_id')));
+        $records['academic_years'] = $this->rows('academic_years', fn ($query) => $query->whereIn('id', array_unique(array_merge(array_column($requests, 'academic_year_id'), array_column($records['student_assessment_forms'], 'academic_year_id')))));
+        $records['semesters'] = $this->rows('semesters', fn ($query) => $query->whereIn('id', array_unique(array_merge(array_column($requests, 'semester_id'), array_column($records['student_assessment_forms'], 'semester_id')))));
         $records['reason_categories'] = $this->rows('reason_categories', fn ($query) => $query->whereIn('id', array_column($requests, 'reason_category_id')));
 
         return $records;
@@ -208,7 +209,10 @@ class AccountArchiveService
     private function copyFiles(array $records, string $directory): array
     {
         $sources = [];
-        if ($path = $records['student']['assessment_form_path'] ?? null) {
+        foreach ($records['student_assessment_forms'] ?? [] as $form) {
+            $sources[] = ['disk' => 'local', 'path' => $form['path'], 'kind' => 'assessment_form', 'record_id' => $form['id']];
+        }
+        if (empty($records['student_assessment_forms']) && ($path = $records['student']['assessment_form_path'] ?? null)) {
             $sources[] = ['disk' => 'local', 'path' => $path, 'kind' => 'assessment_form', 'record_id' => $records['student']['id']];
         }
         $ownedRequestIds = array_column(array_filter($records['excuse_requests'],

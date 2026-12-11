@@ -12,18 +12,19 @@ class AcademicPeriodSeeder extends Seeder
     public function run(): void
     {
         DB::transaction(function () {
-            AcademicYear::query()->update(['is_current' => false]);
-            Semester::query()->update(['is_current' => false]);
+            $hasCurrentAcademicYear = AcademicYear::where('is_current', true)->exists();
+            if (! $hasCurrentAcademicYear) {
+                AcademicYear::query()->update(['is_current' => false]);
+                AcademicYear::updateOrCreate(['name' => '2026-2027'], ['is_current' => true]);
+            }
 
-            AcademicYear::updateOrCreate(
-                ['name' => '2026-2027'],
-                ['is_current' => true]
-            );
-
-            Semester::updateOrCreate(
-                ['name' => 'First Semester'],
-                ['is_current' => true]
-            );
+            $hasCurrentSemester = Semester::where('is_current', true)->exists();
+            foreach (Semester::LABELS as $label) {
+                Semester::firstOrCreate(['name' => $label], ['is_current' => false]);
+            }
+            if (! $hasCurrentSemester) {
+                Semester::where('name', Semester::LABELS[1])->firstOrFail()->update(['is_current' => true]);
+            }
         });
     }
 }

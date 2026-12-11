@@ -7,19 +7,24 @@ use App\Models\Course;
 use App\Models\Faculty;
 use App\Models\InstructorAssignment;
 use App\Models\Section;
+use App\Models\Semester;
 use App\Models\Subject;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class InstructorAssignmentController extends Controller
 {
     public function index(Request $request)
     {
+        $semester = Semester::currentNumber();
         $editingAssignments = collect();
         if ($request->filled('edit_faculty') && $request->filled('edit_course')) {
             $editingAssignments = InstructorAssignment::where('faculty_id', $request->integer('edit_faculty'))
                 ->where('course_id', $request->integer('edit_course'))
+                ->whereHas('subject', fn ($subject) => $subject->where('semester', $semester))
                 ->whereNull('retired_at')
                 ->with('section')
                 ->get();
@@ -28,6 +33,7 @@ class InstructorAssignmentController extends Controller
 
         $groupedAssignments = InstructorAssignment::with(['faculty.user', 'course', 'subject', 'section'])
             ->whereNull('retired_at')
+            ->whereHas('subject', fn ($subject) => $subject->where('semester', $semester))
             ->when($request->filled('course_id'), fn ($query) => $query->where('course_id', $request->integer('course_id')))
             ->when($request->filled('year_level'), fn ($query) => $query->where('year_level', $request->integer('year_level')))
             ->orderBy('course_id')
@@ -47,9 +53,9 @@ class InstructorAssignmentController extends Controller
 
         return view('admin.instructor-assignments.index', [
             'assignments' => $assignments,
-            'faculty' => Faculty::with('user')->get()->sortBy('user.name'),
+            'faculty' => Faculty::with('user')->whereNull('archived_at')->get()->sortBy('user.name'),
             'courses' => Course::where('is_active', true)->orderBy('code')->get(),
-            'subjects' => Subject::where('is_active', true)->orderBy('code')->get(),
+            'subjects' => Subject::where('is_active', true)->where('semester', $semester)->orderBy('code')->get(),
             'editingAssignments' => $editingAssignments,
         ]);
     }
@@ -61,7 +67,7 @@ class InstructorAssignmentController extends Controller
         }
 
         $data = $request->validate([
-            'faculty_id' => ['required', 'exists:faculty,id'],
+            'faculty_id' => ['required', Rule::exists('faculty', 'id')->whereNull('archived_at')],
             'course_id' => ['required', 'exists:courses,id'],
             'year_levels' => ['required', 'array', 'min:1'],
             'year_levels.*' => ['required', 'integer', 'distinct', 'between:1,5'],
@@ -85,8 +91,9 @@ class InstructorAssignmentController extends Controller
         if ($request->boolean('block_selection_submitted') && ! $request->has('block_names')) {
             return back()->withErrors(['block_names' => 'Select All Blocks or at least one specific block.'])->withInput();
         }
-        if ($replaceGroup && ! $perSubjectBlocks && ! $request->has('block_names') && InstructorAssignment::where('faculty_id', $data['faculty_id'])
-            ->where('course_id', $data['course_id'])->whereNull('retired_at')->whereNotNull('section_id')->exists()) {
+        if ($replaceGroup && ! $perSubjectBlocks && ! $request->has('block_names') && $this->currentSemesterAssignments()
+            ->where('faculty_id', $data['faculty_id'])->where('course_id', $data['course_id'])
+            ->whereNull('retired_at')->whereNotNull('section_id')->exists()) {
             return back()->withErrors(['block_names' => 'Choose blocks explicitly when editing block-specific assignments.'])->withInput();
         }
         $subjectBlocks = collect($data['subject_ids'])->mapWithKeys(function ($subjectId) use ($data, $perSubjectBlocks) {
@@ -110,6 +117,7 @@ class InstructorAssignmentController extends Controller
         }
         $subjects = Subject::whereIn('id', $data['subject_ids'])
             ->where('course_id', $data['course_id'])
+            ->where('semester', Semester::currentNumber())
             ->where(function ($query) use ($data) {
                 $query->whereNull('year_level')
                     ->orWhereIn('year_level', $data['year_levels']);
@@ -118,7 +126,7 @@ class InstructorAssignmentController extends Controller
 
         if ($subjects->count() !== count($data['subject_ids'])) {
             return back()->withErrors([
-                'subject_ids' => 'Every selected subject must belong to the selected course and one of the selected year levels.',
+                'subject_ids' => 'Every selected subject must belong to the current semester, selected course, and one of the selected year levels.',
             ])->withInput();
         }
 
@@ -149,7 +157,8 @@ class InstructorAssignmentController extends Controller
 
         $created = DB::transaction(function () use ($data, $pairs, $replaceGroup, $perSubjectBlocks) {
             $this->lockCourse($data['course_id']);
-            $existing = InstructorAssignment::where('course_id', $data['course_id'])
+            $existing = $this->currentSemesterAssignments()
+                ->where('course_id', $data['course_id'])
                 ->where('faculty_id', $data['faculty_id'])
                 ->lockForUpdate()
                 ->get()
@@ -230,7 +239,11 @@ class InstructorAssignmentController extends Controller
 
     public function updateGroup(Request $request, int $faculty, int $course)
     {
-        abort_if(! InstructorAssignment::where('faculty_id', $faculty)->where('course_id', $course)->whereNull('retired_at')->exists(), 404);
+        abort_if(! $this->currentSemesterAssignments()
+            ->where('faculty_id', $faculty)
+            ->where('course_id', $course)
+            ->whereNull('retired_at')
+            ->exists(), 404);
 
         $request->merge(['faculty_id' => $faculty, 'course_id' => $course]);
 
@@ -252,7 +265,8 @@ class InstructorAssignmentController extends Controller
     {
         $enable = DB::transaction(function () use ($faculty, $course) {
             $this->lockCourse($course);
-            $assignments = InstructorAssignment::where('faculty_id', $faculty)
+            $assignments = $this->currentSemesterAssignments()
+                ->where('faculty_id', $faculty)
                 ->where('course_id', $course)
                 ->whereNull('retired_at')
                 ->lockForUpdate()
@@ -285,7 +299,8 @@ class InstructorAssignmentController extends Controller
     {
         $deleted = DB::transaction(function () use ($faculty, $course) {
             $this->lockCourse($course);
-            $assignments = InstructorAssignment::where('faculty_id', $faculty)
+            $assignments = $this->currentSemesterAssignments()
+                ->where('faculty_id', $faculty)
                 ->where('course_id', $course)
                 ->whereNull('retired_at')
                 ->lockForUpdate()
@@ -314,6 +329,14 @@ class InstructorAssignmentController extends Controller
     private function lockCourse(int $courseId): void
     {
         Course::whereKey($courseId)->lockForUpdate()->firstOrFail();
+    }
+
+    private function currentSemesterAssignments(): Builder
+    {
+        $semester = Semester::currentNumber();
+
+        return InstructorAssignment::query()
+            ->whereHas('subject', fn ($subject) => $subject->where('semester', $semester));
     }
 
     private function hasActiveOverlap(InstructorAssignment $assignment): bool

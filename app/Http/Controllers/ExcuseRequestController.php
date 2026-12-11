@@ -14,6 +14,7 @@ use App\Models\SupportingDocument;
 use App\Models\SystemSetting;
 use App\Services\RequestWorkflowService;
 use App\Services\ExcuseRequestArchiveService;
+use App\Services\CurrentAcademicPeriod;
 use App\Services\SanitizedImageStorage;
 use Endroid\QrCode\Builder\Builder;
 use Endroid\QrCode\ErrorCorrectionLevel;
@@ -35,7 +36,7 @@ class ExcuseRequestController extends Controller
         return $u->role === 'admin' || $u->role === 'program_head' || ($u->role === 'student' && $u->student && $e->student_id === $u->student->id) || ($u->role === 'faculty' && $u->faculty && in_array($e->status, self::FACULTY_VISIBLE_STATUSES, true) && ($e->facilitator_id === $u->faculty->id || $e->facilitators()->whereKey($u->faculty->id)->exists()));
     }
 
-    public function index(Request $r)
+    public function index(Request $r, CurrentAcademicPeriod $period)
     {
         $u = auth()->user();
         abort_unless(in_array($u->role, ['admin', 'program_head', 'faculty', 'student'], true), 403);
@@ -45,12 +46,26 @@ class ExcuseRequestController extends Controller
         $selectedYearLevel = null;
         $pendingCountsByYear = collect();
         $pendingCountTotal = 0;
+        $studentCanRequest = true;
+        $studentAssessmentPeriod = null;
+        if ($u->role === 'student' && $u->student) {
+            [$currentAcademicYear, $currentSemester] = $period->get();
+            $studentAssessmentPeriod = $currentAcademicYear && $currentSemester
+                ? $currentAcademicYear->name.' · '.$currentSemester->name
+                : null;
+            $studentCanRequest = $currentAcademicYear && $currentSemester
+                && $u->student->assessmentForms()
+                    ->where('academic_year_id', $currentAcademicYear->id)
+                    ->where('semester_id', $currentSemester->id)
+                    ->exists();
+        }
         if ($u->role === 'faculty') {
             abort_unless($u->faculty, 403, 'This faculty account is not linked to a faculty profile.');
             $assignedSubjects = InstructorAssignment::query()
                 ->with('subject.course')
                 ->where('faculty_id', $u->faculty->id)
                 ->where('is_active', true)
+                ->whereHas('subject', fn ($subject) => $subject->where('semester', Semester::currentNumber()))
                 ->get()
                 ->pluck('subject')
                 ->filter()
@@ -167,40 +182,51 @@ class ExcuseRequestController extends Controller
         }
         $programHeadName = SystemSetting::valueFor('program_head_name', 'PRINCESS LEA ANN D. CALINA, MSIT');
 
-        return view('requests.index', compact('requests', 'studentGroups', 'historyPages', 'programHeadName', 'assignedSubjects', 'selectedSubjectId', 'yearLevels', 'selectedYearLevel', 'pendingCountsByYear', 'pendingCountTotal'));
+        return view('requests.index', compact('requests', 'studentGroups', 'historyPages', 'programHeadName', 'assignedSubjects', 'selectedSubjectId', 'yearLevels', 'selectedYearLevel', 'pendingCountsByYear', 'pendingCountTotal', 'studentCanRequest', 'studentAssessmentPeriod'));
     }
 
-    public function create()
+    public function create(CurrentAcademicPeriod $period)
     {
         $student = auth()->user()->student;
         abort_unless($student, 403, 'A valid student profile is required.');
+        [$academicYear, $semester] = $period->get();
+        if (! $academicYear || ! $semester) {
+            return redirect()->route('profile')->with('error', 'Excuse requests are unavailable because the current academic period has not been configured.');
+        }
+        if (! $this->hasAssessmentForm($student, $academicYear->id, $semester->id)) {
+            return redirect()->route('profile')->with('error', 'Upload your assessment form for '.$academicYear->name.' · '.$semester->name.' before requesting an excuse slip.');
+        }
         $assignments = $this->assignmentsFor($student);
 
         return view('requests.form', ['requestItem' => new ExcuseRequest, 'assignments' => $assignments, 'reasons' => ReasonCategory::where('is_active', true)->get()]);
     }
 
-    public function store(StoreExcuseRequest $r, RequestWorkflowService $flow, SanitizedImageStorage $images)
+    public function store(StoreExcuseRequest $r, RequestWorkflowService $flow, SanitizedImageStorage $images, CurrentAcademicPeriod $period)
     {
         $data = $r->validated();
-        $subjectIds = collect($data['subject_ids'])->map(fn ($id) => (int) $id)->values();
-        unset($data['subject_ids'],$data['document'],$data['declaration'],$data['intent']);
+        $dayLevel = $r->boolean('day_level');
+        $subjectIds = collect($data['subject_ids'] ?? [])->map(fn ($id) => (int) $id)->values();
+        unset($data['subject_ids'],$data['day_level'],$data['document'],$data['declaration'],$data['intent']);
         $student = $r->user()->student;
         abort_unless($student, 403, 'A valid student profile is required.');
+        [$academicYear, $semester] = $period->requireConfigured();
+        if (! $this->hasAssessmentForm($student, $academicYear->id, $semester->id)) {
+            throw ValidationException::withMessages([
+                'assessment_form' => 'Upload your assessment form for '.$academicYear->name.' · '.$semester->name.' before requesting an excuse slip.',
+            ]);
+        }
         $assignments = $this->assignmentsFor($student)->whereIn('subject_id', $subjectIds)->keyBy('subject_id');
-        if ($assignments->count() !== $subjectIds->count()) {
+        if (! $dayLevel && $assignments->count() !== $subjectIds->count()) {
             return back()->withErrors(['subject_ids' => 'Every selected subject must be in your current enrollment and have an active instructor assignment.'])->withInput();
         }
-        $academicYearId = AcademicYear::where('is_current', true)->value('id');
-        $semesterId = Semester::where('is_current', true)->value('id');
-        if (! $academicYearId || ! $semesterId) {
-            throw ValidationException::withMessages(['academic_period' => 'The current academic year and semester have not been configured. Please contact the administrator.']);
-        }
+        $academicYearId = $academicYear->id;
+        $semesterId = $semester->id;
         $file = $r->file('document');
         $primary = $assignments->get($subjectIds->first());
-        $data += ['student_id' => $student->id, 'subject_id' => $primary->subject_id, 'facilitator_id' => $primary->faculty_id, 'academic_year_id' => $academicYearId, 'semester_id' => $semesterId, 'status' => 'draft'];
+        $data += ['student_id' => $student->id, 'subject_id' => $primary?->subject_id, 'facilitator_id' => $primary?->faculty_id, 'academic_year_id' => $academicYearId, 'semester_id' => $semesterId, 'status' => 'draft'];
         $storedPath = null;
         try {
-            $result = DB::transaction(function () use ($r, $data, $subjectIds, $assignments, $student, $file, $flow, $images, &$storedPath) {
+            $result = DB::transaction(function () use ($r, $data, $subjectIds, $assignments, $student, $file, $flow, $images, $dayLevel, &$storedPath) {
                 $lockedStudent = Student::whereKey($student->id)->with(['section', 'course'])->lockForUpdate()->firstOrFail();
                 if ($lockedStudent->year_level !== $student->year_level || $lockedStudent->section_id !== $student->section_id) {
                     throw ValidationException::withMessages(['subject_ids' => 'Your academic placement changed. Reload the form and choose your current subjects.']);
@@ -209,8 +235,11 @@ class ExcuseRequestController extends Controller
                     ->whereDate('absence_date', $data['absence_date'])
                     ->where(fn ($query) => $query->whereNotIn('status', ['cancelled', 'rejected'])
                         ->orWhere(fn ($rejected) => $rejected->where('status', 'rejected')->whereNull('approved_at')->whereNull('reference_number')))
-                    ->where(fn ($q) => $q->whereIn('subject_id', $subjectIds)
-                        ->orWhereHas('subjects', fn ($s) => $s->whereIn('subjects.id', $subjectIds)))
+                    ->when(! $dayLevel, function ($query) use ($subjectIds) {
+                        $query->where(fn ($q) => $q->whereNull('subject_id')
+                            ->orWhereIn('subject_id', $subjectIds)
+                            ->orWhereHas('subjects', fn ($s) => $s->whereIn('subjects.id', $subjectIds)));
+                    })
                     ->latest()->lockForUpdate()->first();
                 if ($existing) {
                     return ['existing' => $existing];
@@ -222,8 +251,10 @@ class ExcuseRequestController extends Controller
                     'reported_section_name' => $lockedStudent->section?->name,
                     'reported_course_code' => $lockedStudent->course?->code,
                 ]);
-                $item->subjects()->attach($subjectIds->mapWithKeys(fn ($id) => [$id => ['facilitator_id' => $assignments->get($id)->faculty_id]])->all());
-                $item->histories()->create(['new_status' => 'draft', 'action_by' => $r->user()->id, 'remarks' => 'Request created for '.$subjectIds->count().' subject(s)']);
+                if ($subjectIds->isNotEmpty()) {
+                    $item->subjects()->attach($subjectIds->mapWithKeys(fn ($id) => [$id => ['facilitator_id' => $assignments->get($id)->faculty_id]])->all());
+                }
+                $item->histories()->create(['new_status' => 'draft', 'action_by' => $r->user()->id, 'remarks' => $dayLevel ? 'Request created for the entire day' : 'Request created for '.$subjectIds->count().' subject(s)']);
                 if ($file) {
                     $storedPath = $images->store($file, 'supporting-documents', 'document');
                     $item->documents()->create([
@@ -250,14 +281,16 @@ class ExcuseRequestController extends Controller
         }
         $item = $result['item'];
 
-        return redirect()->route('requests.show', $item)->with('success', 'Your request for '.$subjectIds->count().' subject(s) has been saved.');
+        return redirect()->route('requests.show', $item)->with('success', $dayLevel ? 'Your whole-day leave request has been saved.' : 'Your request for '.$subjectIds->count().' subject(s) has been saved.');
     }
 
     public function show(ExcuseRequest $excuseRequest)
     {
         abort_unless($this->permitted($excuseRequest), 403);
         $excuseRequest->load(['student.user', 'student.course', 'student.section', 'subject', 'facilitator.user', 'subjects', 'facilitators.user', 'reasonCategory', 'histories.actor', 'documents', 'slipIssuance', 'slipAmendments.actor']);
-        $assignments = auth()->user()->role === 'student' && in_array($excuseRequest->status, ['submitted', 'returned'], true) ? $this->assignmentsFor(auth()->user()->student) : collect();
+        $assignments = auth()->user()->role === 'student' && in_array($excuseRequest->status, ['submitted', 'returned'], true)
+            ? $this->assignmentsFor(auth()->user()->student, $excuseRequest->semester_id, $excuseRequest->academic_year_id)
+            : collect();
 
         return view('requests.show', ['item' => $excuseRequest, 'assignments' => $assignments]);
     }
@@ -270,7 +303,7 @@ class ExcuseRequestController extends Controller
         abort_unless($excuseRequest->placementMatchesStudent(), 403);
         $excuseRequest->load(['documents', 'subjects']);
 
-        return view('requests.edit', ['item' => $excuseRequest, 'assignments' => $this->assignmentsFor($student), 'reasons' => ReasonCategory::where('is_active', true)->get()]);
+        return view('requests.edit', ['item' => $excuseRequest, 'assignments' => $this->assignmentsFor($student, $excuseRequest->semester_id, $excuseRequest->academic_year_id), 'reasons' => ReasonCategory::where('is_active', true)->get()]);
     }
 
     public function document(SupportingDocument $document)
@@ -339,9 +372,12 @@ class ExcuseRequestController extends Controller
         if (! $r->has('subject_ids') && $r->filled('subject_id')) {
             $r->merge(['subject_ids' => [$r->input('subject_id')]]);
         }
-        $data = $r->validate(['attendance_type' => 'sometimes|required|in:absent,late', 'absence_date' => 'required|date|before_or_equal:today', 'subject_ids' => 'required|array|min:1', 'subject_ids.*' => 'integer|distinct|exists:subjects,id', 'reason_category_id' => 'required|exists:reason_categories,id', 'explanation' => 'required|string|min:20|max:3000', 'start_time' => 'nullable|date_format:H:i', 'end_time' => 'nullable|date_format:H:i|after:start_time', 'guardian_name' => 'nullable|string|max:255', 'guardian_contact' => 'nullable|string|max:30', 'document' => 'prohibited']);
+        $data = $r->validate(['attendance_type' => 'sometimes|required|in:absent,late', 'absence_date' => 'required|date', 'subject_ids' => 'required|array|min:1', 'subject_ids.*' => 'integer|distinct|exists:subjects,id', 'reason_category_id' => 'required|exists:reason_categories,id', 'explanation' => 'required|string|min:20|max:3000', 'start_time' => 'nullable|date_format:H:i', 'end_time' => 'nullable|date_format:H:i|after:start_time', 'guardian_name' => 'nullable|string|max:255', 'guardian_contact' => 'nullable|string|max:30', 'document' => 'prohibited']);
+        if (($data['attendance_type'] ?? null) === 'late' && \Illuminate\Support\Carbon::parse($data['absence_date'])->isFuture()) {
+            return back()->withErrors(['absence_date' => 'A late-arrival request can only be filed for today or an earlier date.'])->withInput();
+        }
         $subjectIds = collect($data['subject_ids'])->map(fn ($id) => (int) $id)->values();
-        $assignments = $this->assignmentsFor($student)->whereIn('subject_id', $subjectIds)->keyBy('subject_id');
+        $assignments = $this->assignmentsFor($student, $excuseRequest->semester_id, $excuseRequest->academic_year_id)->whereIn('subject_id', $subjectIds)->keyBy('subject_id');
         if ($assignments->count() !== $subjectIds->count()) {
             return back()->withErrors(['subject_ids' => 'Every selected subject must be in your enrollment and have an active instructor assignment.'])->withInput();
         }
@@ -379,6 +415,11 @@ class ExcuseRequestController extends Controller
     {
         $student = auth()->user()->student;
         abort_unless(auth()->user()->role === 'student' && $student && $excuseRequest->student_id === $student->id, 403);
+        if (! $this->hasAssessmentForm($student, $excuseRequest->academic_year_id, $excuseRequest->semester_id)) {
+            throw ValidationException::withMessages([
+                'assessment_form' => 'Attach the assessment form for this request\'s academic period before submitting it.',
+            ]);
+        }
         $flow->transition($excuseRequest, 'submitted');
 
         return back()->with('success', 'Request submitted for review.');
@@ -409,9 +450,15 @@ class ExcuseRequestController extends Controller
         return redirect()->route('requests.index')->with('success', 'Excuse request and its history archived.');
     }
 
-    private function assignmentsFor($student)
+    private function assignmentsFor($student, ?int $semesterId = null, ?int $academicYearId = null)
     {
+        $academicYearId ??= AcademicYear::where('is_current', true)->value('id');
+        $semesterId ??= Semester::where('is_current', true)->value('id');
+        $semesterNumber = $semesterId
+            ? Semester::find($semesterId)?->number() ?? Semester::currentNumber()
+            : Semester::currentNumber();
         $query = InstructorAssignment::with(['subject', 'faculty.user'])
+            ->whereHas('subject', fn ($subject) => $subject->where('semester', $semesterNumber))
             ->where('course_id', $student->course_id)
             ->where('is_active', true)
             ->whereNull('retired_at')
@@ -419,7 +466,9 @@ class ExcuseRequestController extends Controller
                 ->where('section_id', $student->section_id)
                 ->orWhereNull('section_id'));
         if ($student->student_type === 'irregular') {
-            $subjectIds = $student->subjects()->pluck('subjects.id');
+            $subjectIds = $academicYearId && $semesterId
+                ? $student->subjectsForPeriod($academicYearId, $semesterId)->pluck('subjects.id')
+                : collect();
             $query->whereIn('subject_id', $subjectIds);
         } else {
             $query->where('year_level', $student->year_level);
@@ -438,5 +487,13 @@ class ExcuseRequestController extends Controller
             ->filter()
             ->sortBy(fn ($assignment) => sprintf('%03d-%s', $assignment->subject->year_level ?? 999, $assignment->subject->code))
             ->values();
+    }
+
+    private function hasAssessmentForm(Student $student, int $academicYearId, int $semesterId): bool
+    {
+        return $student->assessmentForms()
+            ->where('academic_year_id', $academicYearId)
+            ->where('semester_id', $semesterId)
+            ->exists();
     }
 }

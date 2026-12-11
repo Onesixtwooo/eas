@@ -30,14 +30,24 @@ class ExcuseRequest extends Model
         return $this->belongsTo(Student::class);
     }
 
+    public function academicYear()
+    {
+        return $this->belongsTo(AcademicYear::class);
+    }
+
+    public function semester()
+    {
+        return $this->belongsTo(Semester::class);
+    }
+
     public function subject()
     {
-        return $this->belongsTo(Subject::class);
+        return $this->belongsTo(Subject::class)->withDefault(['code' => 'Whole-day leave', 'name' => 'No specific subjects']);
     }
 
     public function facilitator()
     {
-        return $this->belongsTo(Faculty::class, 'facilitator_id');
+        return $this->belongsTo(Faculty::class, 'facilitator_id')->withDefault(['name' => 'No specific facilitator']);
     }
 
     public function subjects()

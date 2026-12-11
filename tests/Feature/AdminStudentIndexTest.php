@@ -17,11 +17,43 @@ use App\Mail\StudentEmailVerificationCode;
 use App\Mail\StudentRegistrationDeclined;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Auth\Notifications\ResetPassword;
 use Tests\TestCase;
 
 class AdminStudentIndexTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_admin_can_edit_student_information_and_send_password_reset_link(): void
+    {
+        Notification::fake();
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $studentUser = User::factory()->create(['role' => 'student', 'email' => 'old@example.com']);
+        $course = Course::create(['code' => 'BSIT', 'name' => 'BS Information Technology']);
+        $section = Section::create(['course_id' => $course->id, 'name' => 'A', 'year_level' => 1]);
+        $subject = Subject::create(['course_id' => $course->id, 'code' => 'IT101', 'name' => 'Introduction to IT', 'year_level' => 1, 'is_active' => true]);
+        AcademicYear::create(['name' => '2026-2027', 'is_current' => true]);
+        Semester::create(['name' => 'First Semester', 'is_current' => true]);
+        $student = Student::create([
+            'user_id' => $studentUser->id, 'student_number' => '26-9001', 'student_type' => 'regular',
+            'address' => 'Old address', 'course_id' => $course->id, 'section_id' => $section->id, 'year_level' => 1,
+        ]);
+
+        $this->actingAs($admin)->put(route('admin.students.update', $student), [
+            'name' => 'Updated Student', 'student_number' => '26-9002',
+            'email' => 'updated@example.com',
+            'student_type' => 'irregular', 'subject_ids' => [$subject->id], 'address' => 'New address',
+        ])->assertRedirect();
+
+        $this->assertDatabaseHas('students', ['id' => $student->id, 'student_number' => '26-9002', 'student_type' => 'irregular', 'address' => 'New address']);
+        $this->assertDatabaseHas('users', ['id' => $studentUser->id, 'name' => 'Updated Student', 'email' => 'updated@example.com']);
+        $this->assertDatabaseHas('student_subject', ['student_id' => $student->id, 'subject_id' => $subject->id]);
+
+        $this->actingAs($admin)->post(route('admin.students.send-password-reset', $student))
+            ->assertRedirect()->assertSessionHas('success');
+        Notification::assertSentTo($studentUser->fresh(), ResetPassword::class);
+    }
 
     public function test_declined_registration_cannot_be_verified_again(): void
     {
@@ -250,6 +282,44 @@ class AdminStudentIndexTest extends TestCase
             return $sections->pluck('id')->all() === [$savedSection->id]
                 && ! $sections->pluck('id')->contains($unusedSection->id);
         });
+    }
+
+    public function test_admin_can_filter_students_by_year_level_and_block(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $course = Course::create(['code' => 'BSIT', 'name' => 'BS Information Technology']);
+        $matchingBlock = Section::create(['course_id' => $course->id, 'name' => 'A', 'year_level' => 2]);
+        $otherBlock = Section::create(['course_id' => $course->id, 'name' => 'B', 'year_level' => 1]);
+
+        $matchingUser = User::factory()->create([
+            'name' => 'Matching Student', 'role' => 'student', 'is_active' => true,
+            'registration_verified_at' => now(),
+        ]);
+        Student::create([
+            'user_id' => $matchingUser->id, 'student_number' => '26-2001',
+            'course_id' => $course->id, 'section_id' => $matchingBlock->id, 'year_level' => 2,
+        ]);
+
+        $otherUser = User::factory()->create([
+            'name' => 'Other Student', 'role' => 'student', 'is_active' => true,
+            'registration_verified_at' => now(),
+        ]);
+        Student::create([
+            'user_id' => $otherUser->id, 'student_number' => '26-1001',
+            'course_id' => $course->id, 'section_id' => $otherBlock->id, 'year_level' => 1,
+        ]);
+
+        $this->actingAs($admin)->get(route('admin.students.index', [
+            'year_level' => 2,
+            'section_id' => $matchingBlock->id,
+        ]))
+            ->assertOk()
+            ->assertSee('Matching Student')
+            ->assertDontSee('Other Student')
+            ->assertSee('All year levels')
+            ->assertSee('All blocks')
+            ->assertDontSee('All courses')
+            ->assertDontSee('All assessment statuses');
     }
 
     public function test_admin_can_delete_a_student_who_created_request_history(): void

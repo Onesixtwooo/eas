@@ -78,13 +78,23 @@ Route::middleware('auth')->group(function () {
     Route::post('/requests/{excuseRequest}/review', [WorkflowController::class, 'review'])->middleware('role:admin,program_head')->name('requests.review');
     Route::get('/profile', [ProfileController::class, 'show'])->name('profile');
     Route::put('/profile', [ProfileController::class, 'updateDetails'])->name('profile.update');
+    Route::put('/profile/assessment-form', [ProfileController::class, 'updateAssessmentForm'])->middleware('role:student')->name('profile.assessment-form.update');
+    Route::get('/profile/assessment-form', [ProfileController::class, 'assessmentForm'])->middleware('role:student')->name('profile.assessment-form.show');
+    Route::post('/profile/password/send-otp', [ProfileController::class, 'sendPasswordOtp'])->middleware('throttle:2,1')->name('profile.password.otp.send');
+    Route::post('/profile/password/verify-otp', [ProfileController::class, 'verifyPasswordOtp'])->middleware('throttle:10,1')->name('profile.password.otp.verify');
     Route::put('/profile/password', [ProfileController::class, 'updatePassword'])->middleware('throttle:6,1')->name('profile.password.update');
     Route::middleware('role:admin,program_head')->prefix('admin')->name('admin.')->group(function () {
         Route::get('/', fn () => redirect()->route('admin.students.index'))->name('index');
+        Route::get('/analytics', [\App\Http\Controllers\Admin\AnalyticsController::class, 'index'])->name('analytics.index');
+        Route::get('/settings', [\App\Http\Controllers\Admin\SettingController::class, 'edit'])->middleware('role:admin')->name('settings.edit');
+        Route::put('/settings', [\App\Http\Controllers\Admin\SettingController::class, 'update'])->middleware('role:admin')->name('settings.update');
         Route::get('/students', [AdminStudentController::class, 'index'])->name('students.index');
         Route::get('/faculty', [InstructorController::class, 'index'])->name('faculty.index');
+        Route::get('/faculty/archived', [InstructorController::class, 'archived'])->name('faculty.archived');
         Route::get('/faculty/create', [InstructorController::class, 'createAccount'])->name('faculty.create');
         Route::post('/faculty', [InstructorController::class, 'storeAccount'])->name('faculty.store');
+        Route::patch('/faculty/bulk-archive', [InstructorController::class, 'bulkArchive'])->name('faculty.bulk-archive');
+        Route::patch('/faculty/{faculty}/restore', [InstructorController::class, 'restore'])->name('faculty.restore');
         Route::get('/faculty/{faculty}/edit', [InstructorController::class, 'edit'])->name('faculty.edit');
         Route::put('/faculty/{faculty}', [InstructorController::class, 'update'])->name('faculty.update');
         Route::post('/faculty/{faculty}/reassign-account', [InstructorController::class, 'reassignAccount'])->name('faculty.reassign-account');
@@ -108,7 +118,14 @@ Route::middleware('auth')->group(function () {
         Route::delete('/students/bulk', [AdminStudentController::class, 'bulkDestroy'])->name('students.bulk-destroy');
         Route::get('/students/{student}', [AdminStudentController::class, 'show'])->name('students.show');
         Route::get('/students/{student}/assessment-form', [AdminStudentController::class, 'assessmentForm'])->name('students.assessment-form');
+        Route::patch('/students/{student}/assessment-form/approve', [AdminStudentController::class, 'approveAssessmentForm'])->name('students.assessment-form.approve');
+        Route::patch('/students/{student}/assessment-form/reject', [AdminStudentController::class, 'rejectAssessmentForm'])->name('students.assessment-form.reject');
+        Route::get('/students/{student}/assessment-forms/{assessmentForm}', [AdminStudentController::class, 'assessmentFormRecord'])->name('students.assessment-forms.show');
+        Route::patch('/students/{student}/assessment-forms/{assessmentForm}/approve', [AdminStudentController::class, 'approveAssessmentFormRecord'])->name('students.assessment-forms.approve');
+        Route::patch('/students/{student}/assessment-forms/{assessmentForm}/reject', [AdminStudentController::class, 'rejectAssessmentFormRecord'])->name('students.assessment-forms.reject');
         Route::patch('/students/{student}/status', [AdminStudentController::class, 'toggleStatus'])->name('students.status');
+        Route::put('/students/{student}', [AdminStudentController::class, 'updateDetails'])->name('students.update');
+        Route::post('/students/{student}/send-password-reset', [AdminStudentController::class, 'sendPasswordReset'])->middleware('throttle:3,1')->name('students.send-password-reset');
         Route::patch('/students/{student}/academic-placement', [AdminStudentController::class, 'updateAcademicPlacement'])->name('students.academic-placement.update');
         Route::patch('/students/{student}/verify', [AdminStudentController::class, 'verify'])->name('students.verify');
         Route::patch('/students/{student}/decline', [AdminStudentController::class, 'decline'])->name('students.decline');

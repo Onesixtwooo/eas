@@ -57,6 +57,23 @@ class BsitFacultySubjectSeeder extends Seeder
                 ], ['is_active' => true]);
             }
         }
+
+        // Subjects used by AdditionalDemoUsersSeeder's sample requests.
+        foreach ([
+            ['code' => 'CC103', 'name' => 'Data Structures and Algorithms'],
+            ['code' => 'CC104', 'name' => 'Information Management 2'],
+        ] as $row) {
+            Subject::updateOrCreate(
+                ['code' => $row['code']],
+                [
+                    'name' => $row['name'],
+                    'course_id' => $course->id,
+                    'year_level' => 1,
+                    'semester' => 2,
+                    'is_active' => true,
+                ]
+            );
+        }
     }
 
     private function assignments(): array

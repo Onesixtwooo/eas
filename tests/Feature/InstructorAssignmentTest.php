@@ -132,6 +132,54 @@ class InstructorAssignmentTest extends TestCase
         $this->assertDatabaseHas('instructor_assignments', ['faculty_id' => $instructor->id, 'subject_id' => $subject->id, 'year_level' => 3]);
     }
 
+    public function test_group_actions_only_affect_assignments_in_the_current_semester(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $faculty = Faculty::create(['name' => 'Maria Reyes']);
+        $course = Course::create(['code' => 'BSIT', 'name' => 'BS Information Technology']);
+        $firstSubject = Subject::create([
+            'code' => 'FIRST101', 'name' => 'First Semester Subject',
+            'course_id' => $course->id, 'year_level' => 1, 'semester' => 1,
+        ]);
+        $secondSubject = Subject::create([
+            'code' => 'SECOND101', 'name' => 'Second Semester Subject',
+            'course_id' => $course->id, 'year_level' => 1, 'semester' => 2,
+        ]);
+        $firstAssignment = InstructorAssignment::create([
+            'faculty_id' => $faculty->id, 'course_id' => $course->id,
+            'subject_id' => $firstSubject->id, 'year_level' => 1, 'is_active' => true,
+        ]);
+        $secondAssignment = InstructorAssignment::create([
+            'faculty_id' => $faculty->id, 'course_id' => $course->id,
+            'subject_id' => $secondSubject->id, 'year_level' => 1, 'is_active' => true,
+        ]);
+        Semester::create(['name' => 'Second Semester', 'is_current' => true]);
+
+        $this->actingAs($admin)->put(
+            route('admin.instructor-assignments.group-update', [$faculty->id, $course->id]),
+            ['year_levels' => [1], 'subject_ids' => [$secondSubject->id]]
+        )->assertSessionHasNoErrors();
+
+        $this->assertDatabaseHas('instructor_assignments', [
+            'id' => $firstAssignment->id, 'is_active' => true, 'retired_at' => null,
+        ]);
+        $this->assertDatabaseHas('instructor_assignments', [
+            'id' => $secondAssignment->id, 'is_active' => true, 'retired_at' => null,
+        ]);
+
+        $this->patch(route('admin.instructor-assignments.group-toggle', [$faculty->id, $course->id]))
+            ->assertSessionHasNoErrors();
+        $this->assertTrue($firstAssignment->fresh()->is_active);
+        $this->assertFalse($secondAssignment->fresh()->is_active);
+
+        $this->delete(route('admin.instructor-assignments.group-destroy', [$faculty->id, $course->id]))
+            ->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('instructor_assignments', [
+            'id' => $firstAssignment->id, 'is_active' => true, 'retired_at' => null,
+        ]);
+        $this->assertDatabaseMissing('instructor_assignments', ['id' => $secondAssignment->id]);
+    }
+
     public function test_edit_modal_loads_the_assigned_course_and_year_levels(): void
     {
         $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
@@ -364,15 +412,22 @@ class InstructorAssignmentTest extends TestCase
         InstructorAssignment::create(['faculty_id' => $second->id, 'course_id' => $course->id, 'subject_id' => $subject->id, 'year_level' => 1, 'section_id' => $blockB->id, 'is_active' => true]);
         InstructorAssignment::create(['faculty_id' => $fallback->id, 'course_id' => $course->id, 'subject_id' => $subject->id, 'year_level' => 1, 'is_active' => true]);
         $studentUser = User::factory()->create(['role' => 'student', 'is_active' => true]);
-        Student::create(['user_id' => $studentUser->id, 'student_number' => '26-6101', 'course_id' => $course->id, 'section_id' => $blockB->id, 'year_level' => 1]);
+        $student = Student::create(['user_id' => $studentUser->id, 'student_number' => '26-6101', 'course_id' => $course->id, 'section_id' => $blockB->id, 'year_level' => 1]);
+        $academicYear = AcademicYear::create(['name' => '2026-2027', 'is_current' => true]);
+        $semester = Semester::create(['name' => 'First Semester', 'is_current' => true]);
+        $student->assessmentForms()->create([
+            'academic_year_id' => $academicYear->id,
+            'semester_id' => $semester->id,
+            'path' => 'student-assessment-forms/test.png',
+            'original_name' => 'assessment-form.png',
+            'status' => 'pending',
+        ]);
 
         $this->actingAs($studentUser)->get(route('requests.create'))
             ->assertOk()
             ->assertViewHas('assignments', fn ($assignments) =>
                 $assignments->count() === 1 && $assignments->first()->faculty_id === $second->id);
 
-        AcademicYear::create(['name' => '2026-2027', 'is_current' => true]);
-        Semester::create(['name' => 'First Semester', 'is_current' => true]);
         $reason = ReasonCategory::create(['name' => 'Illness', 'is_active' => true]);
         $this->actingAs($studentUser)->post(route('requests.store'), [
             'absence_date' => today()->toDateString(),

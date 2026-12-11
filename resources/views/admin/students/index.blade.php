@@ -31,27 +31,37 @@
     @endforeach
 </div>
 
-<form method="get" class="mt-6 grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:grid-cols-[1fr_240px_180px_auto]">
-    <input name="search" value="{{ request('search') }}" placeholder="Search ID, name, or email…">
-    <select name="section_id">
-        <option value="">All sections</option>
+<form method="get" class="mt-6 grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-2 xl:grid-cols-[minmax(260px,1fr)_170px_240px_190px_auto]">
+    <input name="search" value="{{ request('search') }}" placeholder="Search ID, name, or email…" class="md:col-span-2 xl:col-span-1">
+
+    <select name="year_level" aria-label="Filter by year level">
+        <option value="">All year levels</option>
+        @foreach($yearLevels as $yearLevel)
+            <option value="{{ $yearLevel }}" @selected((string) request('year_level') === (string) $yearLevel)>Year {{ $yearLevel }}</option>
+        @endforeach
+    </select>
+
+    <select name="section_id" aria-label="Filter by block">
+        <option value="">All blocks</option>
         @foreach($sections as $section)
             <option value="{{ $section->id }}" @selected(request('section_id') == $section->id)>
-                {{ $section->course->code }} — Year {{ $section->year_level }}, {{ $section->name }}
+                {{ $section->course->code }} — Year {{ $section->year_level }}, Block {{ $section->name }}
             </option>
         @endforeach
     </select>
-    <select name="status">
+
+    <select name="status" aria-label="Filter by account status">
         <option value="">All statuses</option>
         <option value="active" @selected(request('status') === 'active')>Active</option>
         <option value="inactive" @selected(request('status') === 'inactive')>Inactive</option>
         <option value="pending" @selected(request('status') === 'pending')>Pending verification</option>
         <option value="declined" @selected(request('status') === 'declined')>Declined registration</option>
     </select>
-    <div class="flex gap-2">
-        <button class="flex-1 rounded-xl bg-[#123A63] px-6 py-3 font-semibold text-white lg:flex-none lg:py-0">Filter</button>
-        @if(request()->hasAny(['search', 'section_id', 'status']))
-            <a href="{{ route('admin.students.index') }}" class="grid place-items-center rounded-xl border px-4 text-sm font-semibold">Clear</a>
+
+    <div class="flex gap-2 md:col-span-2 xl:col-span-1">
+        <button class="flex-1 rounded-xl bg-[#14532d] px-6 py-3 font-semibold text-white transition hover:bg-[#166534] xl:flex-none">Filter</button>
+        @if(request()->hasAny(['search', 'year_level', 'section_id', 'status']))
+            <a href="{{ route('admin.students.index') }}" class="grid place-items-center rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-600 hover:bg-slate-50">Clear</a>
         @endif
     </div>
 </form>
@@ -68,13 +78,14 @@
     @error('student_ids')<div class="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ $message }}</div>@enderror
 <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
     <div class="student-table-wrap overflow-x-auto">
-        <table class="student-table w-full min-w-[760px] text-left text-sm">
+        <table class="student-table w-full min-w-[900px] text-left text-sm">
             <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                 <tr>
                     <th class="w-12 px-5 py-4"><input type="checkbox" class="size-4 w-auto rounded" aria-label="Select all students on this page" @change="toggleAll($event)" :checked="allIds.length > 0 && selected.length === allIds.length"></th>
                     <th class="px-5 py-4">Student</th>
                     <th class="px-5 py-4">Course & Section</th>
                     <th class="px-5 py-4">Status</th>
+                    <th class="px-5 py-4">Assessment form{{ $currentSemester ? ' · '.$currentSemester->name : '' }}</th>
                     <th class="px-5 py-4 text-right">Actions</th>
                 </tr>
             </thead>
@@ -96,6 +107,18 @@
                                 <span class="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800">Pending verification</span>
                             @else
                                 <span class="rounded-full px-3 py-1 text-xs font-bold {{ $student->user->is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700' }}">{{ $student->user->is_active ? 'Active' : 'Inactive' }}</span>
+                            @endif
+                        </td>
+                        <td class="student-col-assessment px-5 py-4">
+                            @php($assessment = $student->assessmentForms->first())
+                            @if(! $assessment)
+                                <span class="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600">Not submitted</span>
+                            @elseif($assessment->status === 'not_approved')
+                                <span class="rounded-full bg-red-100 px-3 py-1 text-xs font-bold text-red-800">Not approved</span>
+                            @elseif($assessment->status === 'approved')
+                                <span class="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">Approved</span>
+                            @else
+                                <span class="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800">Pending approval</span>
                             @endif
                         </td>
                         <td class="student-col-actions px-5 py-4">
@@ -121,7 +144,7 @@
                         </td>
                     </tr>
                 @empty
-                    <tr><td colspan="5" class="px-6 py-16 text-center"><p class="font-semibold text-slate-700">No students found</p><p class="mt-1 text-sm text-slate-400">Try changing your search or filters.</p></td></tr>
+                    <tr><td colspan="6" class="px-6 py-16 text-center"><p class="font-semibold text-slate-700">No students found</p><p class="mt-1 text-sm text-slate-400">Try changing your search or filters.</p></td></tr>
                 @endforelse
             </tbody>
         </table>
@@ -172,12 +195,14 @@
     }
     .student-col-course,
     .student-col-status,
+    .student-col-assessment,
     .student-col-actions {
         grid-column: 1 / -1;
         border-top: 1px solid #e2e8f0 !important;
     }
     .student-col-course::before,
     .student-col-status::before,
+    .student-col-assessment::before,
     .student-col-actions::before {
         display: block;
         margin-bottom: .4rem;
@@ -189,6 +214,7 @@
     }
     .student-col-course::before { content: "Course & section"; }
     .student-col-status::before { content: "Status"; }
+    .student-col-assessment::before { content: "Assessment form"; }
     .student-col-actions::before { content: "Actions"; }
     .student-col-actions > div {
         justify-content: flex-start;

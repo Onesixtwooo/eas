@@ -7,8 +7,10 @@ use App\Models\Student;
 use App\Models\User;
 use App\Models\Course;
 use App\Models\Subject;
+use App\Models\Semester;
 use App\Mail\StudentRegistrationOtp;
 use App\Services\SanitizedImageStorage;
+use App\Services\CurrentAcademicPeriod;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Mail;
@@ -25,18 +27,20 @@ class RegistrationController extends Controller
 
         $subjects = Subject::where('is_active', true)
             ->whereHas('course', fn ($query) => $query->where('code', 'BSIT'))
+            ->where('semester', Semester::currentNumber())
             ->orderBy('year_level')->orderBy('code')->get()->groupBy('year_level');
 
         return view('auth.register', compact('sections', 'subjects'));
     }
 
-    public function store(RegisterStudentRequest $request, SanitizedImageStorage $images)
+    public function store(RegisterStudentRequest $request, SanitizedImageStorage $images, CurrentAcademicPeriod $period)
     {
+        [$academicYear, $semester] = $period->requireConfigured();
         $assessmentForm = $request->file('assessment_form');
         $assessmentPath = $images->store($assessmentForm, 'student-assessment-forms', 'assessment_form');
 
         try {
-            $user = DB::transaction(function () use ($request, $assessmentForm, $assessmentPath) {
+            $user = DB::transaction(function () use ($request, $assessmentForm, $assessmentPath, $academicYear, $semester) {
                 $course = Course::where('code', 'BSIT')->firstOrFail();
                 $section = Section::firstOrCreate([
                     'course_id' => $course->id,
@@ -72,15 +76,23 @@ class RegistrationController extends Controller
                     'student_number' => trim($request->input('student_number')),
                     'student_type' => $request->input('student_type', 'regular'),
                     'address' => trim($request->input('address')),
-                    'assessment_form_path' => $assessmentPath,
-                    'assessment_form_name' => $assessmentForm->getClientOriginalName(),
                     'course_id' => $section->course_id,
                     'section_id' => $section->id,
                     'year_level' => $section->year_level,
                 ]);
+                $student->assessmentForms()->create([
+                    'academic_year_id' => $academicYear->id,
+                    'semester_id' => $semester->id,
+                    'path' => $assessmentPath,
+                    'original_name' => $assessmentForm->getClientOriginalName(),
+                    'status' => 'pending',
+                ]);
 
                 if ($student->student_type === 'irregular') {
-                    $student->subjects()->sync($request->input('subject_ids', []));
+                    $student->subjects()->syncWithPivotValues($request->input('subject_ids', []), [
+                        'academic_year_id' => $academicYear->id,
+                        'semester_id' => $semester->id,
+                    ]);
                 }
 
                 return $user;

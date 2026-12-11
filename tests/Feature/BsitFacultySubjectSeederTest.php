@@ -17,7 +17,7 @@ class BsitFacultySubjectSeederTest extends TestCase
     {
         $this->seed(BsitFacultySubjectSeeder::class);
 
-        $this->assertDatabaseCount('subjects', 35);
+        $this->assertDatabaseCount('subjects', 37);
         $this->assertDatabaseCount('faculty', 19);
 
         $sectionA = Section::where('year_level', 3)->where('name', 'A')->firstOrFail();

@@ -6,17 +6,24 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\RegisterStudentRequest;
 use App\Models\Section;
 use App\Models\Student;
+use App\Models\StudentAssessmentForm;
 use App\Models\User;
 use App\Models\Course;
+use App\Models\AcademicYear;
+use App\Models\Semester;
+use App\Models\Subject;
 use App\Mail\StudentRegistrationDeclined;
 use App\Mail\StudentEmailVerificationCode;
 use App\Services\AccountArchiveService;
+use App\Services\CurrentAcademicPeriod;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Password;
+use Illuminate\Validation\Rule;
 use Throwable;
 
 class StudentController extends Controller
@@ -72,10 +79,14 @@ class StudentController extends Controller
         return redirect()->route('admin.students.index')->with('success', 'Student account created. An email verification code was sent to the student.');
     }
 
-    public function index(Request $request)
+    public function index(Request $request, CurrentAcademicPeriod $period)
     {
+        [$currentAcademicYear, $currentSemester] = $period->get();
         $students = Student::query()
-            ->with(['user', 'course', 'section'])
+            ->with(['user', 'course', 'section', 'assessmentForms' => function ($query) use ($currentAcademicYear, $currentSemester) {
+                $query->when($currentAcademicYear, fn ($q) => $q->where('academic_year_id', $currentAcademicYear->id))
+                    ->when($currentSemester, fn ($q) => $q->where('semester_id', $currentSemester->id));
+            }])
             ->when($request->filled('search'), function ($query) use ($request) {
                 $search = trim($request->input('search'));
                 $query->where(function ($query) use ($search) {
@@ -85,9 +96,10 @@ class StudentController extends Controller
                             ->orWhere('email', 'like', "%{$search}%"));
                 });
             })
+            ->when($request->filled('year_level'), fn ($query) => $query->where('year_level', $request->integer('year_level')))
             ->when($request->filled('section_id'), fn ($query) => $query->where('section_id', $request->integer('section_id')))
-            ->when($request->status === 'active', fn ($query) => $query->whereHas('user', fn ($user) => $user->where('is_active', true)))
-            ->when($request->status === 'inactive', fn ($query) => $query->whereHas('user', fn ($user) => $user->where('is_active', false)))
+            ->when($request->status === 'active', fn ($query) => $query->whereHas('user', fn ($user) => $user->where('is_active', true)->whereNotNull('registration_verified_at')->whereNull('registration_declined_at')))
+            ->when($request->status === 'inactive', fn ($query) => $query->whereHas('user', fn ($user) => $user->where('is_active', false)->whereNotNull('registration_verified_at')->whereNull('registration_declined_at')))
             ->when($request->status === 'pending', fn ($query) => $query->whereHas('user', fn ($user) => $user->whereNull('registration_verified_at')->whereNull('registration_declined_at')))
             ->when($request->status === 'declined', fn ($query) => $query->whereHas('user', fn ($user) => $user->whereNotNull('registration_declined_at')))
             ->latest()
@@ -99,6 +111,7 @@ class StudentController extends Controller
             ->orderBy('year_level')
             ->orderBy('name')
             ->get();
+        $yearLevels = Student::query()->distinct()->orderBy('year_level')->pluck('year_level');
 
         $summary = [
             'total' => Student::count(),
@@ -107,22 +120,40 @@ class StudentController extends Controller
             'pending' => Student::whereHas('user', fn ($query) => $query->whereNull('registration_verified_at')->whereNull('registration_declined_at'))->count(),
         ];
 
-        return view('admin.students.index', compact('students', 'sections', 'summary'));
+        return view('admin.students.index', compact('students', 'sections', 'yearLevels', 'summary', 'currentAcademicYear', 'currentSemester'));
     }
 
-    public function show(Student $student)
+    public function show(Student $student, CurrentAcademicPeriod $period)
     {
-        $student->load(['user', 'course', 'section', 'subjects']);
+        [$currentAcademicYear, $currentSemester] = $period->get();
+        $student->load(['user', 'course', 'section', 'subjects', 'assessmentForms.academicYear', 'assessmentForms.semester']);
+        $currentAssessmentForm = $currentAcademicYear && $currentSemester
+            ? $student->assessmentForms->first(fn ($form) => $form->academic_year_id === $currentAcademicYear->id && $form->semester_id === $currentSemester->id)
+            : null;
+        $assessmentHistory = $student->assessmentForms->sortByDesc('id')->values();
+        $currentEnrolledSubjects = $currentAcademicYear && $currentSemester
+            ? $student->subjectsForPeriod($currentAcademicYear->id, $currentSemester->id)->get()
+            : collect();
+        $availableSubjects = Subject::query()
+            ->where('course_id', $student->course_id)
+            ->where('is_active', true)
+            ->where('semester', Semester::currentNumber())
+            ->orderBy('year_level')->orderBy('code')->get()
+            ->groupBy(fn ($subject) => $subject->year_level ?: 0);
         $student->loadCount('requests');
-        $requests = $student->requests()->with(['subject', 'subjects'])
-            ->latest()->orderByDesc('id')->paginate(15, ['*'], 'request_page');
+        $requests = $student->requests()->with(['subject', 'subjects', 'academicYear', 'semester'])
+            ->orderByDesc(AcademicYear::select('name')->whereColumn('academic_years.id', 'excuse_requests.academic_year_id'))
+            ->orderByDesc(Semester::select('name')->whereColumn('semesters.id', 'excuse_requests.semester_id'))
+            ->latest()->orderByDesc('id')->paginate(15, ['*'], 'request_page')
+            ->fragment('request-history');
+        $requestGroups = $requests->getCollection()->groupBy(fn ($item) => $item->academic_year_id.':'.$item->semester_id);
         $sections = Section::where('course_id', $student->course_id)
             ->where('is_active', true)
             ->orderBy('year_level')
             ->orderBy('name')
             ->get();
 
-        return view('admin.students.show', compact('student', 'sections', 'requests'));
+        return view('admin.students.show', compact('student', 'sections', 'requests', 'requestGroups', 'availableSubjects', 'currentAcademicYear', 'currentSemester', 'currentAssessmentForm', 'assessmentHistory', 'currentEnrolledSubjects'));
     }
 
     public function updateAcademicPlacement(Request $request, Student $student)
@@ -152,6 +183,66 @@ class StudentController extends Controller
         return back()->with('success', 'Student year level and section updated successfully.');
     }
 
+    public function updateDetails(Request $request, Student $student, CurrentAcademicPeriod $period)
+    {
+        [$academicYear, $semester] = $period->requireConfigured();
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($student->user_id)],
+            'student_number' => ['required', 'string', 'max:50', Rule::unique('students', 'student_number')->ignore($student->id)],
+            'student_type' => ['required', Rule::in(['regular', 'irregular'])],
+            'subject_ids' => [Rule::requiredIf($request->input('student_type') === 'irregular'), 'nullable', 'array', 'min:1'],
+            'subject_ids.*' => [
+                'integer', 'distinct',
+                Rule::exists('subjects', 'id')->where(fn ($query) => $query
+                    ->where('course_id', $student->course_id)
+                    ->where('semester', $semester->number())
+                    ->where('is_active', true)),
+            ],
+            'address' => ['required', 'string', 'max:1000'],
+        ]);
+
+        DB::transaction(function () use ($student, $data, $academicYear, $semester): void {
+            $student->update([
+                'student_number' => trim($data['student_number']),
+                'student_type' => $data['student_type'],
+                'address' => trim($data['address']),
+            ]);
+            $student->user->update(['name' => trim($data['name']), 'email' => strtolower(trim($data['email']))]);
+
+            DB::table('student_subject')
+                ->where('student_id', $student->id)
+                ->where('academic_year_id', $academicYear->id)
+                ->where('semester_id', $semester->id)
+                ->delete();
+            if ($data['student_type'] === 'irregular') {
+                $now = now();
+                DB::table('student_subject')->insert(collect($data['subject_ids'] ?? [])->map(fn ($subjectId) => [
+                    'student_id' => $student->id,
+                    'subject_id' => $subjectId,
+                    'academic_year_id' => $academicYear->id,
+                    'semester_id' => $semester->id,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ])->all());
+            }
+        });
+
+        return back()->with('success', 'Student information updated successfully.');
+    }
+
+    public function sendPasswordReset(Student $student)
+    {
+        $status = Password::sendResetLink(['email' => $student->user->email]);
+
+        return back()->with(
+            $status === Password::RESET_LINK_SENT ? 'success' : 'error',
+            $status === Password::RESET_LINK_SENT
+                ? 'A password reset link was sent to the student\'s email address.'
+                : 'The password reset email could not be sent. Please try again.'
+        );
+    }
+
     public function toggleStatus(Student $student)
     {
         if ($student->user->registration_declined_at) {
@@ -166,7 +257,7 @@ class StudentController extends Controller
         );
     }
 
-    public function verify(Student $student)
+    public function verify(Student $student, CurrentAcademicPeriod $period)
     {
         User::whereKey($student->user_id)
             ->whereNull('registration_verified_at')
@@ -176,6 +267,14 @@ class StudentController extends Controller
 
         if ($student->user->registration_declined_at) {
             return back()->with('error', 'A declined registration cannot be verified. Archive the account if it still exists.');
+        }
+
+        [$academicYear, $semester] = $period->get();
+        $form = $academicYear && $semester
+            ? $student->assessmentForms()->where('academic_year_id', $academicYear->id)->where('semester_id', $semester->id)->first()
+            : null;
+        if ($form && $form->status !== 'approved') {
+            $form->update(['approved_at' => now(), 'status' => 'approved']);
         }
 
         $message = ! $student->user->is_active
@@ -229,18 +328,87 @@ class StudentController extends Controller
                 : 'Registration declined. The account was disabled, its records archived, and the student notified.');
     }
 
-    public function assessmentForm(Student $student)
+    public function assessmentForm(Student $student, CurrentAcademicPeriod $period)
     {
-        abort_unless($student->assessment_form_path && Storage::disk('local')->exists($student->assessment_form_path), 404);
+        [$academicYear, $semester] = $period->get();
+        $form = $academicYear && $semester
+            ? $student->assessmentForms()->where('academic_year_id', $academicYear->id)->where('semester_id', $semester->id)->first()
+            : null;
+        abort_unless($form && Storage::disk('local')->exists($form->path), 404);
 
         return Storage::disk('local')->response(
-            $student->assessment_form_path,
-            $student->assessment_form_name ?? 'assessment-form',
+            $form->path,
+            $form->original_name,
             [
                 'Content-Security-Policy' => "default-src 'none'; sandbox",
                 'X-Content-Type-Options' => 'nosniff',
             ]
         );
+    }
+
+    public function approveAssessmentForm(Student $student, CurrentAcademicPeriod $period)
+    {
+        [$academicYear, $semester] = $period->get();
+        $form = $academicYear && $semester
+            ? $student->assessmentForms()->where('academic_year_id', $academicYear->id)->where('semester_id', $semester->id)->first()
+            : null;
+        if (! $form || ! Storage::disk('local')->exists($form->path)) {
+            return back()->with('error', 'This student has not submitted an assessment form.');
+        }
+
+        if ($form->status === 'approved') {
+            return back()->with('success', 'The assessment form is already approved.');
+        }
+
+        $form->update(['approved_at' => now(), 'status' => 'approved']);
+
+        return back()->with('success', 'The assessment form has been approved.');
+    }
+
+    public function rejectAssessmentForm(Student $student, CurrentAcademicPeriod $period)
+    {
+        [$academicYear, $semester] = $period->get();
+        $form = $academicYear && $semester
+            ? $student->assessmentForms()->where('academic_year_id', $academicYear->id)->where('semester_id', $semester->id)->first()
+            : null;
+        if (! $form || ! Storage::disk('local')->exists($form->path)) {
+            return back()->with('error', 'This student has not submitted an assessment form.');
+        }
+
+        $form->update(['approved_at' => null, 'status' => 'not_approved']);
+
+        return back()->with('success', 'The assessment form has been marked as not approved.');
+    }
+
+    public function assessmentFormRecord(Student $student, StudentAssessmentForm $assessmentForm)
+    {
+        abort_unless($assessmentForm->student_id === $student->id
+            && Storage::disk('local')->exists($assessmentForm->path), 404);
+
+        return Storage::disk('local')->response(
+            $assessmentForm->path,
+            $assessmentForm->original_name,
+            [
+                'Content-Security-Policy' => "default-src 'none'; sandbox",
+                'X-Content-Type-Options' => 'nosniff',
+            ]
+        );
+    }
+
+    public function approveAssessmentFormRecord(Student $student, StudentAssessmentForm $assessmentForm)
+    {
+        abort_unless($assessmentForm->student_id === $student->id, 404);
+        $assessmentForm->update(['approved_at' => now(), 'status' => 'approved']);
+
+        return back()->with('success', 'The assessment form has been approved.');
+    }
+
+    public function rejectAssessmentFormRecord(Student $student, StudentAssessmentForm $assessmentForm)
+    {
+        abort_unless($assessmentForm->student_id === $student->id, 404);
+        $assessmentForm->update(['approved_at' => null, 'status' => 'not_approved']);
+
+        return back()->with('success', 'The assessment form has been marked as not approved.');
     }
 
     public function destroy(Student $student, AccountArchiveService $archives)

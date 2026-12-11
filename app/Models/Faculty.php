@@ -9,6 +9,11 @@ class Faculty extends Model
     protected $table = 'faculty';
     protected $guarded = [];
 
+    protected function casts(): array
+    {
+        return ['archived_at' => 'datetime', 'archive_metadata' => 'array'];
+    }
+
     public function user()
     {
         return $this->belongsTo(User::class)->withDefault(function (User $user, Faculty $faculty) {

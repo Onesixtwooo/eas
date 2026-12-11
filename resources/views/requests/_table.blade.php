@@ -16,7 +16,7 @@
     <tbody class="divide-y">
         @forelse($items as $item)
             @php
-                $rowSubjects = $item->subjects->isNotEmpty() ? $item->subjects : collect([$item->subject]);
+                $rowSubjects = $item->subjects->isNotEmpty() ? $item->subjects : ($item->subject_id ? collect([$item->subject]) : collect());
                 $rowFacilitators = $item->facilitators->isNotEmpty() ? $item->facilitators : collect([$item->facilitator]);
             @endphp
             <tr class="hover:bg-slate-50">
@@ -28,7 +28,7 @@
                 </td>
                 <td class="request-col-classes px-5 py-4 align-top">
                     <button type="button" onclick="document.getElementById('covered-classes-{{ $item->id }}').showModal()" class="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 font-semibold text-[#123A63] hover:border-slate-300 hover:bg-white">
-                        {{ $rowSubjects->count() }} {{ Str::plural('class', $rowSubjects->count()) }}
+                        {{ $item->subject_id ? $rowSubjects->count().' '.Str::plural('class', $rowSubjects->count()) : 'Whole day' }}
                         <span aria-hidden="true">→</span>
                     </button>
                     <dialog id="covered-classes-{{ $item->id }}" class="m-auto w-[min(38rem,calc(100%-2rem))] rounded-2xl border border-slate-200 p-0 text-left shadow-2xl backdrop:bg-slate-900/40">

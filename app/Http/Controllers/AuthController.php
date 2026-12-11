@@ -14,7 +14,17 @@ class AuthController extends Controller {
     public function emailReset(Request $r)
     {
         $r->validate(['email' => 'required|email']);
-        Password::sendResetLink($r->only('email'));
+
+        $status = Password::sendResetLink($r->only('email'));
+
+        // Do not report a reset as sent when Laravel throttled the request. This
+        // is especially easy to hit while testing because the broker's default
+        // throttle window is 60 seconds.
+        if ($status === Password::RESET_THROTTLED) {
+            return back()->withErrors([
+                'email' => 'A reset link was already requested recently. Please wait a minute and try again.',
+            ])->withInput($r->only('email'));
+        }
 
         return back()->with('success', 'If an account matches that email address, a password reset link has been sent.');
     }

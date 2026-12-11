@@ -41,8 +41,15 @@ class RequestPlacementHistoryTest extends TestCase
                 'section_id' => $section->id, 'is_active' => true,
             ]);
         }
-        AcademicYear::create(['name' => '2026-2027', 'is_current' => true]);
-        Semester::create(['name' => 'First Semester', 'is_current' => true]);
+        $academicYear = AcademicYear::create(['name' => '2026-2027', 'is_current' => true]);
+        $semester = Semester::create(['name' => 'First Semester', 'is_current' => true]);
+        $student->assessmentForms()->create([
+            'academic_year_id' => $academicYear->id,
+            'semester_id' => $semester->id,
+            'path' => 'student-assessment-forms/test.png',
+            'original_name' => 'assessment-form.png',
+            'status' => 'pending',
+        ]);
         $reason = ReasonCategory::create(['name' => 'Illness', 'is_active' => true]);
 
         $this->actingAs($studentUser)->post(route('requests.store'), [

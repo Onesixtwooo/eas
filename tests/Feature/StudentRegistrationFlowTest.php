@@ -4,8 +4,10 @@ namespace Tests\Feature;
 
 use App\Mail\StudentRegistrationOtp;
 use App\Mail\StudentEmailVerificationCode;
+use App\Models\AcademicYear;
 use App\Models\Course;
 use App\Models\Section;
+use App\Models\Semester;
 use App\Models\Student;
 use App\Models\Subject;
 use App\Models\User;
@@ -18,6 +20,13 @@ use Tests\TestCase;
 class StudentRegistrationFlowTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        AcademicYear::create(['name' => '2026-2027', 'is_current' => true]);
+        Semester::create(['name' => 'First Semester', 'is_current' => true]);
+    }
 
     public function test_self_registration_requires_an_assessment_form_and_a_valid_email_code(): void
     {
@@ -82,7 +91,8 @@ class StudentRegistrationFlowTest extends TestCase
         ]))->assertRedirect(route('login'));
 
         $student = Student::firstOrFail();
-        Storage::disk('local')->assertExists($student->assessment_form_path);
+        $assessment = $student->assessmentForms()->firstOrFail();
+        Storage::disk('local')->assertExists($assessment->path);
         $this->assertNull($student->user->registration_verified_at);
         $this->assertNotNull($student->user->email_verified_at);
         $this->post(route('login.attempt'), ['email' => 'student@example.com', 'password' => 'secure-password'])
@@ -92,6 +102,8 @@ class StudentRegistrationFlowTest extends TestCase
         $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
         $this->actingAs($admin)->get(route('admin.students.assessment-form', $student))->assertOk();
         $this->patch(route('admin.students.verify', $student))->assertSessionHas('success');
+        $this->assertNotNull($assessment->fresh()->approved_at);
+        $this->assertSame('approved', $assessment->fresh()->status);
         auth()->logout();
         $this->post(route('login.attempt'), ['email' => 'student@example.com', 'password' => 'secure-password'])
             ->assertRedirect(route('dashboard'));

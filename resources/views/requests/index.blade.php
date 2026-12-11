@@ -7,12 +7,21 @@
         <p class="mt-2 text-slate-500">{{ auth()->user()->role === 'student' ? 'View and track excuse requests submitted from your account.' : (auth()->user()->role === 'faculty' ? 'View confirmed requests for your assigned subjects.' : 'Review requests grouped by student and status.') }}</p>
     </div>
     @if(auth()->user()->role === 'student')
-        <a href="{{ route('requests.create') }}" class="rounded-xl bg-emerald-600 px-5 py-3 font-semibold text-white hover:bg-emerald-700">+ New request</a>
+        @if($studentCanRequest)
+            <a href="{{ route('requests.create') }}" class="rounded-xl bg-emerald-600 px-5 py-3 font-semibold text-white hover:bg-emerald-700">+ New request</a>
+        @else
+            <a href="{{ route('profile') }}" class="rounded-xl border border-amber-300 bg-amber-50 px-5 py-3 font-semibold text-amber-800 hover:bg-amber-100">Upload assessment form</a>
+        @endif
     @elseif(in_array(auth()->user()->role, ['admin', 'program_head']))
         <a href="{{ route('admin.request-archives.index') }}" class="rounded-xl border border-slate-300 bg-white px-5 py-3 font-semibold text-[#123A63] shadow-sm hover:bg-slate-50">Request Archives</a>
-        <button type="button" onclick="document.getElementById('slip-settings').showModal()" class="rounded-xl border border-slate-300 bg-white px-5 py-3 font-semibold text-[#123A63] shadow-sm hover:bg-slate-50">Settings</button>
     @endif
 </div>
+@if(auth()->user()->role === 'student' && ! $studentCanRequest)
+    <div class="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-5 text-amber-900">
+        <p class="font-bold">Assessment form required</p>
+        <p class="mt-1 text-sm">You cannot request an excuse slip until you attach your assessment form{{ $studentAssessmentPeriod ? ' for '.$studentAssessmentPeriod : '' }}. Upload it from your profile first.</p>
+    </div>
+@endif
 @if(auth()->user()->role === 'faculty')
     <nav class="mt-7 overflow-x-auto rounded-2xl border border-slate-200 bg-white p-2 shadow-sm" aria-label="Assigned subjects">
         <div class="flex min-w-max gap-2">
@@ -37,20 +46,6 @@
             @endforeach
         </div>
     </nav>
-@endif
-@if(in_array(auth()->user()->role, ['admin', 'program_head']))
-<dialog id="slip-settings" class="m-auto w-[min(28rem,calc(100%-2rem))] rounded-2xl border border-slate-200 p-0 shadow-2xl backdrop:bg-slate-900/40">
-    <form method="post" action="{{ route('requests.settings.update') }}" class="p-6">
-        @csrf @method('PUT')
-        <div class="flex items-start justify-between gap-4">
-            <div><h2 class="text-xl font-bold text-slate-900">Excuse Slip Settings</h2><p class="mt-1 text-sm text-slate-500">Set the program head name printed under “Issued and Verified by.”</p></div>
-            <button type="button" onclick="document.getElementById('slip-settings').close()" class="text-2xl leading-none text-slate-400" aria-label="Close">&times;</button>
-        </div>
-        <div class="mt-6"><label for="program_head_name">Program head name</label><input id="program_head_name" name="program_head_name" value="{{ old('program_head_name', $programHeadName) }}" maxlength="255" required>@error('program_head_name')<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror</div>
-        <div class="mt-6 flex justify-end gap-3 border-t pt-5"><button type="button" onclick="document.getElementById('slip-settings').close()" class="rounded-xl border px-5 py-3 font-semibold">Cancel</button><button class="rounded-xl bg-[#123A63] px-5 py-3 font-semibold text-white">Save Settings</button></div>
-    </form>
-</dialog>
-@if($errors->has('program_head_name'))<script>document.getElementById('slip-settings').showModal()</script>@endif
 @endif
 <form class="mt-7 grid gap-3 rounded-2xl border bg-white p-4 shadow-sm sm:grid-cols-[1fr_220px_auto]">
     @if(auth()->user()->role === 'faculty' && $selectedSubjectId)<input type="hidden" name="subject_id" value="{{ $selectedSubjectId }}">@endif

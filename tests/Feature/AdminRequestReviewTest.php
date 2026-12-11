@@ -69,6 +69,13 @@ class AdminRequestReviewTest extends TestCase
         $subject = Subject::create(['code' => 'PF101', 'name' => 'Programming Fundamentals', 'course_id' => $course->id, 'year_level' => 1]);
         $academicYear = AcademicYear::create(['name' => '2026-2027', 'is_current' => true]);
         $semester = Semester::create(['name' => 'First Semester', 'is_current' => true]);
+        $student->assessmentForms()->create([
+            'academic_year_id' => $academicYear->id,
+            'semester_id' => $semester->id,
+            'path' => 'student-assessment-forms/test.png',
+            'original_name' => 'assessment-form.png',
+            'status' => 'pending',
+        ]);
         $reason = ReasonCategory::create(['name' => 'Illness', 'is_active' => true]);
         $request = ExcuseRequest::create([
             'student_id' => $student->id,

@@ -17,9 +17,9 @@ class SubjectController extends Controller
     public function index(Request $request)
     {
         $search = trim((string) $request->input('search'));
-        $semester = in_array($request->integer('semester'), [1, 2], true)
+        $semester = in_array($request->integer('semester'), array_keys(\App\Models\Semester::LABELS), true)
             ? $request->integer('semester')
-            : 1;
+            : \App\Models\Semester::currentNumber();
 
         return view('admin.subjects.index', [
             'subjects' => Subject::with('course')
@@ -40,6 +40,7 @@ class SubjectController extends Controller
                 ->paginate(20)
                 ->withQueryString(),
             'semester' => $semester,
+            'courses' => Course::where('is_active', true)->orderBy('code')->get(),
         ]);
     }
 
@@ -54,6 +55,25 @@ class SubjectController extends Controller
     public function store(StoreSubjectRequest $request)
     {
         $data = $request->validated();
+
+        if (isset($data['subjects'])) {
+            $subjects = collect($data['subjects'])->map(fn (array $subject) => [
+                'code' => strtoupper(trim($subject['code'])),
+                'name' => trim($subject['name']),
+                'course_id' => $data['course_id'],
+                'year_level' => $subject['year_level'],
+                'semester' => $data['semester'],
+                'is_active' => true,
+            ]);
+
+            DB::transaction(fn () => $subjects->each(fn (array $subject) => Subject::create($subject)));
+
+            $count = $subjects->count();
+
+            return redirect()->route('admin.subjects.index', ['semester' => $data['semester']])
+                ->with('success', "{$count} ".str('subject')->plural($count).' added successfully.');
+        }
+
         $data['code'] = strtoupper(trim($data['code']));
         $data['name'] = trim($data['name']);
         $data['is_active'] = true;

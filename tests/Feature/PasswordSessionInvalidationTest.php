@@ -41,8 +41,10 @@ class PasswordSessionInvalidationTest extends TestCase
         $oldToken = $user->getRememberToken();
         $this->createSession('old-session', $user);
 
-        $this->actingAs($user)->put(route('profile.password.update'), [
-            'current_password' => 'old-password',
+        $this->actingAs($user)->withSession([
+            'profile_password_otp_user_id' => $user->id,
+            'profile_password_otp_verified_at' => now()->timestamp,
+        ])->put(route('profile.password.update'), [
             'password' => 'new-password',
             'password_confirmation' => 'new-password',
         ])->assertSessionHasNoErrors();

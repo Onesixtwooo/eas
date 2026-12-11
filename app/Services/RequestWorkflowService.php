@@ -88,14 +88,14 @@ class RequestWorkflowService
     public function slipSnapshot(ExcuseRequest $request, string $source = 'captured'): array
     {
         $request->load(['student.user', 'subject', 'facilitator.user', 'subjects', 'reasonCategory']);
-        $subjects = $request->subjects->isNotEmpty() ? $request->subjects : collect([$request->subject]);
+        $subjects = $request->subjects->isNotEmpty() ? $request->subjects : ($request->subject_id ? collect([$request->subject]) : collect());
         $facultyIds = $request->subjects->isNotEmpty()
             ? $request->subjects->pluck('pivot.facilitator_id')->filter()->unique()
             : collect([$request->facilitator_id]);
         $faculty = Faculty::with('user')->whereIn('id', $facultyIds)->get()->keyBy('id');
         $recipientLines = $request->subjects->isNotEmpty()
             ? $subjects->map(fn ($subject) => $subject->code.' — '.($faculty->get($subject->pivot->facilitator_id)?->display_name ?? 'Instructor'))->all()
-            : [$request->subject->code.' — '.$request->facilitator->display_name];
+            : ($request->subject_id ? [$request->subject->code.' — '.$request->facilitator?->display_name] : ['Whole-day leave — no specific subjects']);
 
         return [
             'snapshot_source' => $source,

@@ -109,6 +109,67 @@ class FacultyAccountTest extends TestCase
             ->assertSee('Add Faculty Account');
     }
 
+    public function test_admin_can_batch_archive_faculty_without_deleting_historical_records(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $facultyUser = User::factory()->create(['role' => 'faculty', 'is_active' => true]);
+        $multiRoleUser = User::factory()->create(['role' => 'adviser', 'roles' => ['adviser', 'faculty'], 'is_active' => true]);
+        $linked = Faculty::create(['user_id' => $facultyUser->id, 'name' => 'Linked Faculty']);
+        $multiRoleFaculty = Faculty::create(['user_id' => $multiRoleUser->id, 'name' => 'Faculty Adviser']);
+        $unlinked = Faculty::create(['name' => 'Unlinked Faculty']);
+        $course = Course::create(['code' => 'BSIT', 'name' => 'Information Technology']);
+        $subject = Subject::create(['code' => 'IT101', 'name' => 'Programming', 'course_id' => $course->id]);
+        $assignment = InstructorAssignment::create([
+            'faculty_id' => $linked->id, 'course_id' => $course->id,
+            'subject_id' => $subject->id, 'year_level' => 1, 'is_active' => true,
+        ]);
+
+        $this->actingAs($admin)->get(route('admin.faculty.index'))
+            ->assertOk()
+            ->assertSee('Select all faculty on this page')
+            ->assertSee('faculty_ids[]', false);
+
+        $this->patch(route('admin.faculty.bulk-archive'), [
+            'faculty_ids' => [$linked->id, $multiRoleFaculty->id, $unlinked->id],
+        ])->assertRedirect(route('admin.faculty.index'))->assertSessionHas('success');
+
+        $this->assertNotNull($linked->fresh()->archived_at);
+        $this->assertNotNull($multiRoleFaculty->fresh()->archived_at);
+        $this->assertNotNull($unlinked->fresh()->archived_at);
+        $this->assertFalse($facultyUser->fresh()->is_active);
+        $this->assertTrue($multiRoleUser->fresh()->is_active);
+        $this->assertSame(['adviser'], $multiRoleUser->fresh()->assignedRoles());
+        $this->assertFalse($assignment->fresh()->is_active);
+        $this->assertDatabaseHas('faculty', ['id' => $linked->id]);
+        $this->assertDatabaseHas('instructor_assignments', ['id' => $assignment->id]);
+        $this->actingAs($admin)->get(route('admin.faculty.index'))
+            ->assertOk()
+            ->assertDontSee('Linked Faculty')
+            ->assertDontSee('Unlinked Faculty');
+        $this->get(route('admin.faculty.archived'))
+            ->assertOk()
+            ->assertSee('Archived Faculty')
+            ->assertSee('Linked Faculty')
+            ->assertSee('Faculty Adviser')
+            ->assertSee('Unlinked Faculty')
+            ->assertSee('Restore')
+            ->assertSee('Historical requests and issued slips remain available.');
+        $this->get(route('admin.faculty.archived', ['search' => 'Unlinked']))
+            ->assertOk()
+            ->assertSee('Unlinked Faculty')
+            ->assertDontSee('Linked Faculty');
+
+        $this->patch(route('admin.faculty.restore', $linked))
+            ->assertRedirect(route('admin.faculty.archived'))
+            ->assertSessionHas('success');
+        $this->assertNull($linked->fresh()->archived_at);
+        $this->assertTrue($facultyUser->fresh()->is_active);
+        $this->assertSame(['faculty'], $facultyUser->fresh()->assignedRoles());
+        $this->assertFalse($assignment->fresh()->is_active);
+        $this->get(route('admin.faculty.index'))->assertOk()->assertSee('Linked Faculty');
+        $this->get(route('admin.faculty.archived'))->assertOk()->assertDontSee('Linked Faculty');
+    }
+
     public function test_admin_can_edit_faculty_profile_and_account(): void
     {
         $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
